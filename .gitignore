@@ -1,10 +1,24 @@
-node_modules/
-*.log
-.DS_Store
-Thumbs.db
-.vscode/
+# .NET
+bin/
+obj/
+*.user
+*.userosscache
+*.suo
+
+# Visual Studio / Rider
+.vs/
 .idea/
+*.DotSettings.user
+
+# インストーラーの出力
+installer/Output/
+
+# Claude Code のローカル設定
 .claude/
 
-# Build artifacts (CI generates installers per-push; no need to track locally)
-dist/
+# CodeGraph のインデックス(ソースから再生成される)
+.codegraph/
+
+# OS
+Thumbs.db
+.DS_Store

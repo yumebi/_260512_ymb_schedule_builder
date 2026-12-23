@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/ScheduleBuilder.Core/ScheduleBuilder.Core.csproj" />
+  <Project Path="src/ScheduleBuilder/ScheduleBuilder.csproj" />
+  <Project Path="tests/ScheduleBuilder.Tests/ScheduleBuilder.Tests.csproj" />
+</Solution>

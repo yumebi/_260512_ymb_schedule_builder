@@ -2,8 +2,11 @@
 # 公開から14日未満のバージョンは対象にしない。PR は自動ではマージしない。
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/"
+  - package-ecosystem: "nuget"
+    directories:
+      - "/src/ScheduleBuilder.Core"
+      - "/src/ScheduleBuilder"
+      - "/tests/ScheduleBuilder.Tests"
     schedule:
       interval: "weekly"
       day: "monday"

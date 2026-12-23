@@ -1,104 +1,98 @@
-name: Build and Release
+name: Release
 
 on:
   push:
-    branches: [master]
+    branches:
+      - master
+  workflow_dispatch: {}
 
 permissions:
   contents: write
 
 jobs:
-  bump-version:
-    runs-on: ubuntu-latest
-    if: "!startsWith(github.event.head_commit.message, 'chore: bump version to')"
-    outputs:
-      sha: ${{ steps.push.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      # ウインドウ位置の補正や、原子的な書き込みのテスト。バージョン更新の前に実行する。
-      - name: Test
-        run: npm test
-      - name: Compute next version (各桁0-9、9到達で繰り上げ)
-        id: bump
-        run: |
-          CURRENT=$(node -p "require('./package.json').version")
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
-          PATCH=$((PATCH + 1))
-          if [ "$PATCH" -gt 9 ]; then PATCH=0; MINOR=$((MINOR + 1)); fi
-          if [ "$MINOR" -gt 9 ]; then MINOR=0; MAJOR=$((MAJOR + 1)); fi
-          echo "version=$MAJOR.$MINOR.$PATCH" >> "$GITHUB_OUTPUT"
-      - run: npm version "${{ steps.bump.outputs.version }}" --no-git-tag-version --allow-same-version
-      - name: Commit and push
-        id: push
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json
-          git commit -m "chore: bump version to ${{ steps.bump.outputs.version }}"
-          git push
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  build-windows:
-    needs: bump-version
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.bump-version.outputs.sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: npm ci --ignore-scripts
-      - run: npm run build:win -- --publish=never
-      - uses: actions/upload-artifact@v7
-        with:
-          retention-days: 1
-          name: windows-build
-          path: |
-            dist/*.exe
+          fetch-depth: 0
 
-  build-mac:
-    needs: bump-version
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
-          ref: ${{ needs.bump-version.outputs.sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: npm ci --ignore-scripts
-      - run: npm run build:mac -- --publish=never
-      - uses: actions/upload-artifact@v7
-        with:
-          retention-days: 1
-          name: mac-build
-          path: |
-            dist/*.dmg
+          dotnet-version: '11.0.x'
 
-  release:
-    needs: [bump-version, build-windows, build-mac]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.bump-version.outputs.sha }}
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-      - name: Create Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: dotnet build src/ScheduleBuilder/ScheduleBuilder.csproj -c Release
+
+      - name: Test
+        run: dotnet test tests/ScheduleBuilder.Tests/ScheduleBuilder.Tests.csproj -c Release
+
+      - name: Compute next version
+        id: version
+        shell: pwsh
         run: |
-          TAG="auto-${{ github.run_number }}"
-          gh release create "$TAG" \
-            artifacts/windows-build/*.exe \
-            artifacts/mac-build/*.dmg \
-            --title "Build #${{ github.run_number }}" \
-            --notes "Commit: ${{ needs.bump-version.outputs.sha }}" \
-            --repo ${{ github.repository }}
+          $csprojContent = Get-Content src/ScheduleBuilder/ScheduleBuilder.csproj -Raw
+          $current = [version]([regex]::Match($csprojContent, '<Version>([^<]+)</Version>').Groups[1].Value)
+
+          $tags = git tag --list 'v*' | ForEach-Object {
+            try { [version]($_ -replace '^v', '') } catch { $null }
+          } | Where-Object { $_ } | Sort-Object -Descending
+
+          $latestTag = if ($tags.Count -gt 0) { $tags[0] } else { [version]'0.0.0' }
+
+          if ($current -gt $latestTag) {
+            $next = $current
+          } else {
+            $nextBuild = $latestTag.Build + 1
+            if ($nextBuild -gt 9) {
+              $next = [version]"$($latestTag.Major).$($latestTag.Minor + 1).0"
+            } else {
+              $next = [version]"$($latestTag.Major).$($latestTag.Minor).$nextBuild"
+            }
+          }
+
+          $nextStr = "$($next.Major).$($next.Minor).$($next.Build)"
+          Write-Output "version=$nextStr" >> $env:GITHUB_OUTPUT
+
+      - name: Update version files
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+
+          (Get-Content version.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$v`"" |
+            Set-Content version.json -NoNewline
+
+          (Get-Content src/ScheduleBuilder/ScheduleBuilder.csproj -Raw) -replace '<Version>[^<]+</Version>', "<Version>$v</Version>" |
+            Set-Content src/ScheduleBuilder/ScheduleBuilder.csproj -NoNewline
+
+          (Get-Content installer/setup.iss -Raw) -replace '#define MyAppVersion "[^"]+"', "#define MyAppVersion `"$v`"" |
+            Set-Content installer/setup.iss -NoNewline
+
+      - name: Commit version bump and tag
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add version.json src/ScheduleBuilder/ScheduleBuilder.csproj installer/setup.iss
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "v${v}: バージョン更新 (CI自動)" }
+          git tag "v$v"
+          git push origin HEAD:master
+          git push origin "v$v"
+
+      - name: Publish self-contained win-x64
+        run: dotnet publish src/ScheduleBuilder/ScheduleBuilder.csproj -c Release -r win-x64 --self-contained true
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          gh release create "v$v" installer/Output/*.exe --title "v$v" --generate-notes
